@@ -28,7 +28,8 @@ This is useful when you want localized interaction without making the agent issu
 ## Features
 
 - Translates user prompts to English before they reach the pi agent.
-- Translates only the final assistant work briefing/final answer back to the configured target language.
+- Translates only the final assistant work briefing/final answer back to the configured target language for CLI display.
+- Keeps translated final answers out of future LLM context by restoring the original English final answer when pi builds the next provider request.
 - Injects an English-only instruction so the actual agent run, tool-use planning, tool call arguments, intermediate assistant messages, and pre-translation final answer stay in English.
 - Skips assistant messages that contain tool calls and waits for the final assistant message after tool execution.
 - Uses the currently selected pi model for translation by default.
@@ -45,9 +46,11 @@ This is useful when you want localized interaction without making the agent issu
 2. The translated English prompt is sent to the pi agent.
 3. Before the agent starts, the package appends an instruction that tells the agent to work and answer in English during the run.
 4. Tool-calling assistant messages are left untouched so tool execution continues normally.
-5. When the final assistant answer is produced, the package translates that final answer to the configured target language.
+5. When the final assistant answer is produced, the package translates that final answer to the configured target language for display in the CLI.
+6. The package records the English final answer alongside the displayed translation.
+7. On later provider requests, the package replaces displayed translated assistant answers with their original English text in the LLM context.
 
-The package intentionally translates only the final answer after the coding task is complete. Intermediate messages and tool calls remain in English to avoid corrupting commands, paths, JSON, code, or structured tool arguments.
+The package intentionally translates only the final answer after the coding task is complete. Intermediate messages and tool calls remain in English to avoid corrupting commands, paths, JSON, code, or structured tool arguments. Future LLM requests also see the English version of prior final answers, which improves prompt-cache reuse and avoids spending context tokens on translated assistant history.
 
 ## Installation
 
@@ -172,9 +175,13 @@ The package deliberately passes the following inputs through unchanged:
 - Prompts with attached images.
 - Assistant messages that request tool use.
 
+## Conversation history and caching
+
+Translated final answers are meant for the user's CLI display. For future LLM requests, `pi-prompt-translate` restores those assistant messages to their original English text through pi's context hook. This keeps the provider-facing conversation history in English, which is better for prompt-cache hits and usually reduces token usage compared with accumulating localized assistant replies.
+
 ## Failure behavior
 
-If prompt translation fails, pi continues with the original user prompt and shows an error notification. If final-answer translation fails, pi keeps the original English final answer and shows an error notification. This keeps the coding workflow from being blocked by translation issues.
+If prompt translation fails, pi continues with the original user prompt and shows an error notification. If final-answer translation fails, pi keeps the original English final answer and shows an error notification. If a displayed final answer has no recorded English counterpart, it is left unchanged in the context. This keeps the coding workflow from being blocked by translation issues.
 
 ## Development
 

@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, AssistantMessage, Model, TextContent, ToolCall } from "@earendil-works/pi-ai";
 import { completeSimple } from "@earendil-works/pi-ai";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ContextEvent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const CONFIG_ENTRY_TYPE = "pi-prompt-translate-config";
 const STATE_ENTRY_TYPE = "pi-prompt-translate-state";
+const FINAL_TRANSLATION_ENTRY_TYPE = "pi-prompt-translate-final-translation";
 
 type TranslateModelSetting = "current" | "default" | `${string}/${string}`;
 
@@ -19,6 +20,14 @@ type TranslateConfig = {
 type PendingTranslation = {
 	turnIndex?: number;
 	targetLanguage: string;
+};
+
+type FinalTranslationRecord = {
+	at: string;
+	targetLanguage: string;
+	english: string;
+	translated: string;
+	translateModel: TranslateModelSetting;
 };
 
 type ModelWithAuth = {
@@ -45,6 +54,7 @@ const ENGLISH_ONLY_AGENT_INSTRUCTION = [
 
 let config: TranslateConfig = { ...DEFAULT_CONFIG };
 let pending: PendingTranslation | undefined;
+let finalTranslationByDisplayedText = new Map<string, string>();
 
 function getText(message: AssistantMessage): string {
 	return message.content
@@ -183,8 +193,40 @@ function extractLatestConfig(ctx: ExtensionContext): TranslateConfig {
 	return latest;
 }
 
+function rebuildFinalTranslationMap(ctx: ExtensionContext) {
+	const next = new Map<string, string>();
+	for (const entry of ctx.sessionManager.getEntries()) {
+		if (entry.type !== "custom" || entry.customType !== FINAL_TRANSLATION_ENTRY_TYPE || !entry.data || typeof entry.data !== "object") {
+			continue;
+		}
+		const record = entry.data as Partial<FinalTranslationRecord>;
+		if (typeof record.translated === "string" && typeof record.english === "string") {
+			next.set(record.translated, record.english);
+		}
+	}
+	finalTranslationByDisplayedText = next;
+}
+
 function persistConfig(pi: ExtensionAPI) {
 	pi.appendEntry(CONFIG_ENTRY_TYPE, config);
+}
+
+function rememberFinalTranslation(pi: ExtensionAPI, record: FinalTranslationRecord) {
+	finalTranslationByDisplayedText.set(record.translated, record.english);
+	pi.appendEntry(FINAL_TRANSLATION_ENTRY_TYPE, record);
+}
+
+function replaceDisplayedAssistantTextWithEnglish(message: ContextEvent["messages"][number]): ContextEvent["messages"][number] {
+	if (message.role !== "assistant") return message;
+	let changed = false;
+	const content = message.content.map((part) => {
+		if (part.type !== "text") return part;
+		const english = finalTranslationByDisplayedText.get(part.text.trim());
+		if (!english) return part;
+		changed = true;
+		return { ...part, text: english };
+	});
+	return changed ? { ...message, content } : message;
 }
 
 function appendEnglishOnlyInstruction(systemPrompt: string): string {
@@ -311,6 +353,7 @@ async function statusText(ctx: ExtensionContext): Promise<string> {
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		config = extractLatestConfig(ctx);
+		rebuildFinalTranslationMap(ctx);
 		if (ctx.hasUI) {
 			ctx.ui.notify(
 				`pi-prompt-translate ${config.enabled ? "enabled" : "disabled"} (target: ${config.targetLanguage}, model: ${config.translateModel})`,
@@ -420,6 +463,12 @@ export default function (pi: ExtensionAPI) {
 		return { systemPrompt: appendEnglishOnlyInstruction(event.systemPrompt) };
 	});
 
+	pi.on("context", (event) => {
+		if (!config.enabled || finalTranslationByDisplayedText.size === 0) return;
+		const messages = event.messages.map(replaceDisplayedAssistantTextWithEnglish);
+		if (messages.some((message, index) => message !== event.messages[index])) return { messages };
+	});
+
 	pi.on("turn_start", (event) => {
 		if (pending && pending.turnIndex === undefined) pending.turnIndex = event.turnIndex;
 	});
@@ -438,6 +487,13 @@ export default function (pi: ExtensionAPI) {
 
 		try {
 			const translated = await translate(ctx, finalText, current.targetLanguage, "answer");
+			rememberFinalTranslation(pi, {
+				at: new Date().toISOString(),
+				targetLanguage: current.targetLanguage,
+				english: finalText.trim(),
+				translated,
+				translateModel: config.translateModel,
+			});
 			return { message: withSingleText(event.message, translated) };
 		} catch (error) {
 			ctx.ui.notify(`answer translation failed; keeping original answer: ${error instanceof Error ? error.message : String(error)}`, "error");
