@@ -1,6 +1,6 @@
 # pi-prompt-translate
 
-`pi-prompt-translate` is a pi package that lets you use pi in your preferred language while keeping the coding-agent workflow in English. It translates each normal user prompt to English before the agent starts, forces the agent run to stay in English, and then translates only the final assistant answer back to your configured target language.
+`pi-prompt-translate` is a pi package that lets you use pi in your preferred language while keeping the coding-agent workflow in English. It translates each normal user prompt to English before the agent starts and forces the agent run to stay in English. Final assistant-answer translation is optional and is off by default.
 
 This is useful when you want localized interaction without making the agent issue tool calls, file edits, shell commands, or intermediate reasoning in a non-English language.
 
@@ -28,7 +28,7 @@ This is useful when you want localized interaction without making the agent issu
 ## Features
 
 - Translates user prompts to English before they reach the pi agent.
-- Translates only the final assistant work briefing/final answer back to the configured target language for CLI display.
+- Can translate the final assistant work briefing/final answer back to the configured target language for CLI display when response translation is enabled.
 - Keeps translated final answers out of future LLM context by restoring the original English final answer when pi builds the next provider request.
 - Injects an English-only instruction so the actual agent run, tool-use planning, tool call arguments, intermediate assistant messages, and pre-translation final answer stay in English.
 - Skips assistant messages that contain tool calls and waits for the final assistant message after tool execution.
@@ -36,6 +36,9 @@ This is useful when you want localized interaction without making the agent issu
 - Can instead use pi's configured default model or a dedicated `<provider>/<model>` translation model.
 - Shows a UI notification while the initial prompt is being translated.
 - Does not expose tools to translation-only LLM calls.
+- Protects action-like XML tags and `pi-autoprompt-next` machine-readable blocks during final-answer translation so they remain byte-for-byte unchanged.
+- Omits volatile timestamps from translation-only LLM messages to improve provider prompt-cache reuse.
+- Uses a compact translation output-token budget instead of a large fixed cap.
 - Leaves slash commands and prompts with attached images unchanged.
 - Falls back safely to the original prompt or original final answer if translation fails.
 - Persists package settings in the pi session history.
@@ -46,11 +49,12 @@ This is useful when you want localized interaction without making the agent issu
 2. The translated English prompt is sent to the pi agent.
 3. Before the agent starts, the package appends an instruction that tells the agent to work and answer in English during the run.
 4. Tool-calling assistant messages are left untouched so tool execution continues normally.
-5. When the final assistant answer is produced, the package translates that final answer to the configured target language for display in the CLI.
-6. The package records the English final answer alongside the displayed translation.
-7. On later provider requests, the package replaces displayed translated assistant answers with their original English text in the LLM context.
+5. By default, the final assistant answer remains in English and no response-translation LLM call is made.
+6. If response translation is enabled, the package translates the final answer to the configured target language for display in the CLI.
+7. The package records the English final answer alongside the displayed translation.
+8. On later provider requests, the package replaces displayed translated assistant answers with their original English text in the LLM context.
 
-The package intentionally translates only the final answer after the coding task is complete. Intermediate messages and tool calls remain in English to avoid corrupting commands, paths, JSON, code, or structured tool arguments. Future LLM requests also see the English version of prior final answers, which improves prompt-cache reuse and avoids spending context tokens on translated assistant history.
+When response translation is enabled, the package translates only the final answer after the coding task is complete. Intermediate messages and tool calls remain in English to avoid corrupting commands, paths, JSON, code, or structured tool arguments. Future LLM requests also see the English version of prior translated final answers, which improves prompt-cache reuse and avoids spending context tokens on translated assistant history.
 
 ## Installation
 
@@ -70,8 +74,9 @@ pi -e npm:@kim05/pi-prompt-translate
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| Enabled | `true` | Prompt translation starts enabled. |
-| Target language | `Korean` | Final assistant answers are translated to Korean by default. |
+| Input translation | `true` | Prompt translation starts enabled. |
+| Response translation | `false` | Final assistant answers are not translated by default, so no response-translation LLM call is made unless you enable it. |
+| Target language | `Korean` | Used when response translation is enabled. |
 | Translation model | `current` | Uses the currently selected pi model. |
 | Debug | `false` | Debug notifications are disabled by default. |
 
@@ -82,6 +87,10 @@ All commands are available through `/prompt-translate`.
 ```text
 /prompt-translate on
 /prompt-translate off
+/prompt-translate input on
+/prompt-translate input off
+/prompt-translate responses on
+/prompt-translate responses off
 /prompt-translate status
 /prompt-translate lang Korean
 /prompt-translate lang Japanese
@@ -101,9 +110,13 @@ All commands are available through `/prompt-translate`.
 
 | Command | Description |
 | --- | --- |
-| `/prompt-translate on` | Enable prompt and final-answer translation. Alias: `enable`. |
-| `/prompt-translate off` | Disable translation. Alias: `disable`. |
-| `/prompt-translate status` | Show enabled state, target language, configured translation model, resolved translation model, current model, and debug state. |
+| `/prompt-translate on` | Enable input prompt translation. Alias: `enable`. |
+| `/prompt-translate off` | Disable input prompt translation. Alias: `disable`. |
+| `/prompt-translate input on` | Enable input prompt translation. Aliases: `prompt`, `prompts`. |
+| `/prompt-translate input off` | Disable input prompt translation. Aliases: `prompt`, `prompts`. |
+| `/prompt-translate responses on` | Enable final assistant-answer translation. Aliases: `response`, `answer`, `answers`, `reply`, `replies`. |
+| `/prompt-translate responses off` | Disable final assistant-answer translation. Aliases: `response`, `answer`, `answers`, `reply`, `replies`. |
+| `/prompt-translate status` | Show input and response translation state, target language, configured translation model, resolved translation model, current model, and debug state. |
 | `/prompt-translate lang <language>` | Set the target language for final assistant answers. Aliases: `language`, `target`. |
 | `/prompt-translate model current` | Use the currently selected pi model for translation. |
 | `/prompt-translate model default` | Use `defaultProvider/defaultModel` from pi user settings. |
@@ -177,22 +190,23 @@ The package deliberately passes the following inputs through unchanged:
 
 ## Conversation history and caching
 
-Translated final answers are meant for the user's CLI display. For future LLM requests, `pi-prompt-translate` restores those assistant messages to their original English text through pi's context hook. This keeps the provider-facing conversation history in English, which is better for prompt-cache hits and usually reduces token usage compared with accumulating localized assistant replies.
+When response translation is enabled, translated final answers are meant for the user's CLI display. For future LLM requests, `pi-prompt-translate` restores those assistant messages to their original English text through pi's context hook. This keeps the provider-facing conversation history in English, which is better for prompt-cache hits and usually reduces token usage compared with accumulating localized assistant replies.
 
 ## Failure behavior
 
-If prompt translation fails, pi continues with the original user prompt and shows an error notification. If final-answer translation fails, pi keeps the original English final answer and shows an error notification. If a displayed final answer has no recorded English counterpart, it is left unchanged in the context. This keeps the coding workflow from being blocked by translation issues.
+If prompt translation fails, pi continues with the original user prompt and shows an error notification. If response translation is enabled and final-answer translation fails, pi keeps the original English final answer and shows an error notification. If a displayed final answer has no recorded English counterpart, it is left unchanged in the context. This keeps the coding workflow from being blocked by translation issues.
 
 ## Development
 
-Install dependencies and run the TypeScript check:
+Install dependencies, run the TypeScript check, and run unit tests:
 
 ```bash
 npm install
 npm run check
+npm test
 ```
 
-The package entry point is `index.ts`, and pi loads it through the `pi.extensions` field in `package.json`.
+Unit tests are written with Vitest in `index.test.ts`. The package entry point is `index.ts`, and pi loads it through the `pi.extensions` field in `package.json`.
 
 ## Package
 

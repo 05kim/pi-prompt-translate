@@ -1,6 +1,6 @@
 {
   "name": "@kim05/pi-prompt-translate",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "description": "Pi package that translates user prompts to English and translates final assistant replies back to a configured language.",
   "type": "module",
   "license": "MIT",
@@ -26,7 +26,8 @@
     "package.json"
   ],
   "scripts": {
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test": "vitest run"
   },
   "pi": {
     "extensions": [
@@ -40,6 +41,7 @@
   "devDependencies": {
     "@earendil-works/pi-ai": "0.79.10",
     "@earendil-works/pi-coding-agent": "0.79.10",
-    "typescript": "^5.8.3"
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.6"
   }
 }
